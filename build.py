@@ -123,6 +123,20 @@ def main() -> None:
     build_tool(vc, args.arch, out_dir, env, "rotation.cpp", "UkeAutoRotate.exe", "CONSOLE", [
         "user32.lib", "advapi32.lib", "runtimeobject.lib", "ole32.lib", "oleaut32.lib",
     ], args.compile_only)
+    build_tool(vc, args.arch, out_dir, env, "slot_switch.cpp", "UkeBootSwitch.exe", "CONSOLE", [
+        "advapi32.lib",
+    ], args.compile_only)
+
+    if args.arch == "x64" and not args.compile_only:
+        test_exe = out_dir / "slot_switch_test.exe"
+        cl = vc / "bin/Hostx64/x64/cl.exe"
+        subprocess.run([
+            str(cl), "/nologo", "/std:c++20", "/utf-8", "/W4", "/WX", "/O2", "/MT", "/EHsc",
+            str(ROOT / "tests/slot_switch_test.cpp"),
+            "/Fo:" + str(out_dir / "slot_switch_test.obj"),
+            "/Fe:" + str(test_exe),
+        ], cwd=out_dir, env=env, check=True)
+        subprocess.run([str(test_exe)], cwd=out_dir, env=env, check=True)
 
 
 if __name__ == "__main__":

@@ -312,6 +312,7 @@ static constexpr int  ID_TRAY_DEMO_OSD  = 1002;
 static constexpr int  ID_TRAY_EYECARE   = 1003;
 static constexpr int  ID_TRAY_AWAKE     = 1004;
 static constexpr int  ID_TRAY_EXIT      = 1005;
+static constexpr int  ID_TRAY_BOOT_ANDR = 1006;
 
 struct HitRegion {
     D2D1_RECT_F rect;
@@ -346,6 +347,7 @@ enum HitId : int {
     HIT_TOGGLE_AWAKE = 34,
     HIT_TOGGLE_AUTO  = 35,
     HIT_IR_TEST      = 36,
+    HIT_BOOT_ANDROID = 37,
     HIT_PEN_FIND     = 40,
     HIT_PEN_SQUEEZE  = 41, /* param: 0=off, 1..5 = level 0..4 */
     HIT_PEN_HAPTIC   = 42, /* param: 0..5 */
@@ -801,6 +803,45 @@ static bool ApplyScreenOrientation(DWORD orientation) {
     dm.dmDisplayOrientation = orientation;
     dm.dmFields = DM_DISPLAYORIENTATION | DM_PELSWIDTH | DM_PELSHEIGHT;
     return ChangeDisplaySettingsExW(nullptr, &dm, nullptr, CDS_UPDATEREGISTRY, nullptr) == DISP_CHANGE_SUCCESSFUL;
+}
+
+static bool LaunchRebootToAndroid(HWND owner) {
+    int ans = MessageBoxW(
+        owner,
+        L"确认将 UFS 活动槽位切换为 A（Android）并立即重启？\n\n切换后重启将直接进入 Android，可在 Android 中一键切回 Windows（槽位 B）。",
+        L"双系统切换 · 重启到 Android",
+        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2
+    );
+    if (ans != IDYES) {
+        return false;
+    }
+
+    wchar_t selfPath[MAX_PATH] = {};
+    DWORD len = GetModuleFileNameW(nullptr, selfPath, MAX_PATH);
+    std::wstring toolPath = L"C:\\Program Files\\UkeWoA\\UkeBootSwitch.exe";
+    if (len > 0 && len < MAX_PATH) {
+        std::wstring dir(selfPath, len);
+        size_t slash = dir.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) {
+            std::wstring sibling = dir.substr(0, slash + 1) + L"UkeBootSwitch.exe";
+            if (GetFileAttributesW(sibling.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                toolPath = sibling;
+            }
+        }
+    }
+
+    if (GetFileAttributesW(toolPath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        g_statusNote = L"未找到 UkeBootSwitch.exe（请先运行 Install-UkeDualBoot.ps1）";
+        return false;
+    }
+
+    HINSTANCE res = ShellExecuteW(owner, L"runas", toolPath.c_str(), L"switch-a --reboot", nullptr, SW_HIDE);
+    if (reinterpret_cast<INT_PTR>(res) <= 32) {
+        g_statusNote = L"切槽被取消或管理员授权失败";
+        return false;
+    }
+    g_statusNote = L"正在切换至槽位 A（Android）并重启...";
+    return true;
 }
 
 static bool SendIrNecTest(uint8_t addr, uint8_t cmd) {
@@ -1999,8 +2040,8 @@ static void RenderMainWindow() {
                          brAccent, brTrack, brBorder, brKnobOn, brSub);
         y += 226.0f;
 
-        // Card 2: System & Hardware (Performance Mode + IR Blaster + Autostart)
-        D2D1_RECT_F sCard = drawCard(y, 176.0f);
+        // Card 2: System & Hardware (Performance Mode + IR Blaster + Autostart + Dual-Boot Switch)
+        D2D1_RECT_F sCard = drawCard(y, 234.0f);
 
         // Row 2a: Performance Mode Segmented Control
         DrawGlyph(g_mainRT, L'\xEC49', D2D1::RectF(sCard.left + 16, sCard.top, sCard.left + 42, sCard.top + 60), brSub, false);
@@ -2053,6 +2094,19 @@ static void RenderMainWindow() {
         AddHit(swAu, HIT_TOGGLE_AUTO);
         DrawToggleSwitch(g_mainRT, swAu.left, swAu.top, g_cfg.autoStart, IsHovered(HIT_TOGGLE_AUTO),
                          brAccent, brTrack, brBorder, brKnobOn, brSub);
+
+        // Row 2d: Dual-Boot A/B Slot Switch (Reboot to Android Slot A)
+        float dbY = sCard.top + 176.0f;
+        drawDivider(sCard.left + 16, sCard.right - 16, dbY);
+        DrawGlyph(g_mainRT, L'\xE777', D2D1::RectF(sCard.left + 16, dbY, sCard.left + 42, dbY + 58), brAccent, false);
+        g_mainRT->DrawTextW(L"双系统一键切换", 7, g_fmtBodySemi,
+                            D2D1::RectF(sCard.left + 50, dbY + 10, sCard.right - 160, dbY + 32), brText);
+        g_mainRT->DrawTextW(L"切换 UFS 活动槽位至 A 并重启进入 Android", 24, g_fmtCaption,
+                            D2D1::RectF(sCard.left + 50, dbY + 32, sCard.right - 160, dbY + 48), brSub);
+        D2D1_RECT_F btnAndr = D2D1::RectF(sCard.right - 144, dbY + 14, sCard.right - 20, dbY + 44);
+        AddHit(btnAndr, HIT_BOOT_ANDROID);
+        DrawFluentButton(g_mainRT, btnAndr, L"重启到 Android", true, IsHovered(HIT_BOOT_ANDROID),
+                         brAccent, brAccHov, brAccTxt, brCtrl, brCtrlHov, brBorder, brText);
     }
 
     if (!g_statusNote.empty()) {
@@ -2281,6 +2335,10 @@ static void HandleClick(int id, int param, float dipX, bool rightClick = false) 
             g_statusNote = ok ? L"红外 NEC (0x00 / 0x0C) 发射成功" : L"打开 \\\\.\\UkeIr 失败";
             break;
         }
+        case HIT_BOOT_ANDROID: {
+            LaunchRebootToAndroid(g_hwndMain);
+            break;
+        }
         default: break;
     }
     InvalidateRect(g_hwndMain, nullptr, FALSE);
@@ -2308,6 +2366,8 @@ static void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, MF_STRING | (g_cfg.eyeCareEnabled ? MF_CHECKED : 0), ID_TRAY_EYECARE, L"护眼模式");
     AppendMenuW(hMenu, MF_STRING | (g_cfg.keepAwake ? MF_CHECKED : 0),      ID_TRAY_AWAKE,   L"屏幕常亮");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_BOOT_ANDR, L"重启到 Android (槽位 A)");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT,     L"退出");
 
@@ -2442,9 +2502,10 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
                 case ID_TRAY_OPEN:
                     ShowWindow(hwnd, SW_SHOW); ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); break;
                 case ID_TRAY_DEMO_OSD: TriggerDemoFastChargeOsd(); break;
-                case ID_TRAY_EYECARE:  HandleClick(HIT_TOGGLE_EYE, 0, 0); break;
-                case ID_TRAY_AWAKE:    HandleClick(HIT_TOGGLE_AWAKE, 0, 0); break;
-                case ID_TRAY_EXIT:     DestroyWindow(hwnd); break;
+                case ID_TRAY_EYECARE:   HandleClick(HIT_TOGGLE_EYE, 0, 0); break;
+                case ID_TRAY_AWAKE:     HandleClick(HIT_TOGGLE_AWAKE, 0, 0); break;
+                case ID_TRAY_BOOT_ANDR: HandleClick(HIT_BOOT_ANDROID, 0, 0); break;
+                case ID_TRAY_EXIT:      DestroyWindow(hwnd); break;
             }
             return 0;
 

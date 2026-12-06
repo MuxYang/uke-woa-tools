@@ -6,9 +6,13 @@ Native ARM64 user-mode companion tools for Xiaomi Pad 7 (`uke`, Qualcomm SM7675)
 
 | Binary | Source | Purpose |
 |---|---|---|
-| `UkePadHub.exe` | `src/main.cpp` | Direct2D/DirectWrite control center: battery & charging policy (`uke-battery` IOCTLs), Focus Pen dock/BLE telemetry, NEC IR remote control (`uke-ir` IOCTLs), thermal telemetry (`uke-tsens`), and display/power controls. |
+| `UkePadHub.exe` | `src/main.cpp` | Direct2D/DirectWrite control center: battery & charging policy (`uke-battery` IOCTLs), Focus Pen dock/BLE telemetry, NEC IR remote control (`uke-ir` IOCTLs), thermal telemetry (`uke-tsens`), display/power controls, and one-click Reboot to Android (Slot A). |
 | `UkeAutoRotate.exe` | `src/rotation.cpp` | Lightweight C++/WinRT orientation-sensor desktop rotation helper (`SimpleOrientationSensor` -> `ChangeDisplaySettingsExW`), automatically paused when the Pogo keyboard is attached (`uke_kbd` `PogoRawStatus`). |
+| `UkeBootSwitch.exe` | `src/slot_switch.cpp`, `src/slot_switch_core.h` | Qualcomm UFS A/B dual-boot slot switcher (`status`, `dry-run`, `switch-a`, `switch-b`, `mark-successful`, `--reboot`) using `uke_ufs` v1.0.0.4 surgical GPT-metadata-only IOCTL (`"UKEGPT00"` + `bBootLunEn`) with primary/backup GPT CRC32 verification and automatic snapshot backup. |
 | `Install-UkeAutoRotate.ps1` | `scripts/Install-UkeAutoRotate.ps1` | SHA-256 verified scheduled-task installer for `UkeAutoRotate.exe`. |
+| `Install-UkeDualBoot.ps1` | `scripts/Install-UkeDualBoot.ps1` | Installs `UkeBootSwitch.exe` + `UkePadHub.exe`, registers a `SYSTEM` startup task (`UkeMarkBootSlotSuccessful`) so Slot B Windows never exhausts ABL's retry counter, and creates a Desktop `Reboot to Android` shortcut. |
+| `add_avb_footer.py` | `scripts/add_avb_footer.py` | Appends a 96 MiB AOSP AVB 1.0 `SHA256_RSA2048` hash footer (`AVBf` + `AVB0`) to `Mu-Silicium` UEFI `boot.img` so Xiaomi Pad 7 ABL accepts `boot_b` with stock `vbmeta_b`. |
+| Android KSU Switcher | `scripts/android/` | One-tap KernelSU/Magisk module (`action.sh` + `uke-boot-windows.sh`) using HyperOS 4 AIDL `android.hardware.boot.IBootControl` to switch Slot A -> Slot B (Windows 11) with payload verification. |
 
 Other driver-coupled user-mode helpers are maintained directly alongside their kernel drivers in [MuxYang/uke-woa-repository](https://github.com/MuxYang/uke-woa-repository):
 

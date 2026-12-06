@@ -1,0 +1,6 @@
+id=uke_boot_windows
+name=UKE Switch to Windows (Slot B)
+version=v1.0.0
+versionCode=1
+author=MuxYang
+description=One-tap KernelSU/Magisk action to switch active UFS A/B slot to B (Mu-Silicium UEFI / Windows 11) and reboot on Xiaomi Pad 7 (uke).
