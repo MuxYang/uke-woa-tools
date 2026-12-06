@@ -1,5 +1,6 @@
 out/
 dist/
+bw-output/
 __pycache__/
 *.obj
 *.exe

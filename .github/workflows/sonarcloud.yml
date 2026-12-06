@@ -1,0 +1,57 @@
+name: "SonarCloud"
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+jobs:
+  sonarcloud:
+    name: SonarCloud C++ & Python Analysis
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Download SonarCloud Build Wrapper
+        shell: pwsh
+        run: |
+          $bwDir = "$env:RUNNER_TEMP\sonar-build-wrapper"
+          New-Item -ItemType Directory -Force -Path $bwDir | Out-Null
+          $zipPath = "$bwDir\build-wrapper-win-x86.zip"
+          curl.exe -fL --retry 3 -o $zipPath "https://sonarcloud.io/static/cpp/build-wrapper-win-x86.zip"
+          Expand-Archive -Path $zipPath -DestinationPath $bwDir -Force
+          $exe = Get-ChildItem -Path $bwDir -Recurse -Filter "build-wrapper-win-x86-64.exe" | Select-Object -First 1
+          if (-not $exe) { throw "build-wrapper-win-x86-64.exe not found in archive" }
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Compile C++ sources under Build Wrapper
+        shell: pwsh
+        run: |
+          build-wrapper-win-x86-64.exe --out-dir bw-output python build.py --arch x64 --compile-only
+          if (-not (Test-Path "bw-output\compile_commands.json")) {
+            throw "bw-output/compile_commands.json was not generated"
+          }
+          Get-Item "bw-output\compile_commands.json" | Select-Object Name, Length
+
+      - name: Authenticate with SonarQube Cloud (OIDC)
+        uses: SonarSource/sonarqube-auth-action@v1
+        id: sonarqube-auth
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
