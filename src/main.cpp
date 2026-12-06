@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -1292,7 +1293,7 @@ static inline UINT32 SafeWcsLen(const wchar_t (&buf)[N]) {
 }
 
 static inline UINT32 SafeWcsLen(const wchar_t *s) {
-    return s ? static_cast<UINT32>(wcsnlen(s, 1024)) : 0u;
+    return s ? static_cast<UINT32>(std::wstring_view(s).size()) : 0u;
 }
 
 static void DrawGlyph(ID2D1RenderTarget *rt, wchar_t ch, D2D1_RECT_F r, ID2D1Brush *br, bool smallIcon = false) {
