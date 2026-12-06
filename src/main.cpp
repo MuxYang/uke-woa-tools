@@ -1286,6 +1286,15 @@ static bool IsHovered(int id, int param = 0) {
     return g_hoverId == id && g_hoverParam == param;
 }
 
+template <size_t N>
+static inline UINT32 SafeWcsLen(const wchar_t (&buf)[N]) {
+    return static_cast<UINT32>(wcsnlen(buf, N));
+}
+
+static inline UINT32 SafeWcsLen(const wchar_t *s) {
+    return s ? static_cast<UINT32>(wcsnlen(s, 1024)) : 0u;
+}
+
 static void DrawGlyph(ID2D1RenderTarget *rt, wchar_t ch, D2D1_RECT_F r, ID2D1Brush *br, bool smallIcon = false) {
     wchar_t s[2] = { ch, 0 };
     rt->DrawTextW(s, 1, smallIcon ? g_fmtIconSm : g_fmtIcon, r, br);
@@ -1349,7 +1358,7 @@ static void DrawFluentButton(ID2D1RenderTarget *rt, D2D1_RECT_F r, const wchar_t
         rt->DrawRoundedRectangle(rr, brBorder, 1.0f);
     }
     g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    rt->DrawTextW(label, (UINT32)wcslen(label), g_fmtBody, r, primary ? brAccentText : brText);
+    rt->DrawTextW(label, SafeWcsLen(label), g_fmtBody, r, primary ? brAccentText : brText);
     g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
@@ -1448,7 +1457,7 @@ static void RenderMainWindow() {
         }
         DrawGlyph(g_mainRT, navGlyphs[i], D2D1::RectF(nr.left + 12.0f, nr.top, nr.left + 36.0f, nr.bottom),
                   (g_page == i) ? brAccent : brSub, true);
-        g_mainRT->DrawTextW(navLabels[i], (UINT32)wcslen(navLabels[i]),
+        g_mainRT->DrawTextW(navLabels[i], SafeWcsLen(navLabels[i]),
                             (g_page == i) ? g_fmtBodySemi : g_fmtBody,
                             D2D1::RectF(nr.left + 42.0f, nr.top, nr.right - 8.0f, nr.bottom), brText);
     }
@@ -1461,7 +1470,7 @@ static void RenderMainWindow() {
         wchar_t mini[64];
         swprintf_s(mini, L"电量 %d%%  ·  %.0f°C", g_tel.socPct, g_tel.cpuTempMilliC / 1000.0);
         g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        g_mainRT->DrawTextW(mini, (UINT32)wcslen(mini), g_fmtCaption, fr, brSub);
+        g_mainRT->DrawTextW(mini, SafeWcsLen(mini), g_fmtCaption, fr, brSub);
         g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     }
 
@@ -1507,7 +1516,7 @@ static void RenderMainWindow() {
             swprintf_s(socStr, L"%d%%", g_tel.socPct);
         }
         g_fmtBodySemi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        g_mainRT->DrawTextW(socStr, (UINT32)wcslen(socStr), g_fmtBodySemi,
+        g_mainRT->DrawTextW(socStr, SafeWcsLen(socStr), g_fmtBodySemi,
                             D2D1::RectF(ringCx - 38, ringCy - 14, ringCx + 38, ringCy + 14), brText);
         g_fmtBodySemi->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 
@@ -1522,14 +1531,14 @@ static void RenderMainWindow() {
         } else {
             swprintf_s(headline, L"电池供电 · %.1f W", g_tel.liveWatts);
         }
-        g_mainRT->DrawTextW(headline, (UINT32)wcslen(headline), g_fmtHeroNum,
+        g_mainRT->DrawTextW(headline, SafeWcsLen(headline), g_fmtHeroNum,
                             D2D1::RectF(hx, hero.top + 18, hero.right - 154, hero.top + 54), stateBr);
 
         wchar_t sub1[160];
         swprintf_s(sub1, L"电芯 %.2f V (OCV %.2f V) · %d mA · %.1f°C · 温控 L%d (%d mA)",
                    g_tel.vbatMv / 1000.0, (g_tel.ocvMv ? g_tel.ocvMv : g_tel.vbatMv) / 1000.0,
                    g_tel.ibatMa, g_tel.battTempCentiC / 100.0, g_tel.thermalLevel, g_tel.chgCtrlLimMa);
-        g_mainRT->DrawTextW(sub1, (UINT32)wcslen(sub1), g_fmtBody,
+        g_mainRT->DrawTextW(sub1, SafeWcsLen(sub1), g_fmtBody,
                             D2D1::RectF(hx, hero.top + 60, hero.right - 18, hero.top + 82), brSub);
 
         wchar_t sub2[180];
@@ -1545,7 +1554,7 @@ static void RenderMainWindow() {
             swprintf_s(sub2, L"剩余 %d / %d mAh (设计 %d mAh) · SOH %d%% · %d 次循环",
                        g_tel.chargeMah, g_tel.fullMah, g_tel.designMah, g_tel.sohPct, g_tel.cycles);
         }
-        g_mainRT->DrawTextW(sub2, (UINT32)wcslen(sub2), g_fmtCaption,
+        g_mainRT->DrawTextW(sub2, SafeWcsLen(sub2), g_fmtCaption,
                             D2D1::RectF(hx, hero.top + 88, hero.right - 18, hero.top + 110), brMuted);
 
         D2D1_RECT_F btnDemo = D2D1::RectF(hero.right - 144, hero.top + 22, hero.right - 20, hero.top + 54);
@@ -1567,8 +1576,8 @@ static void RenderMainWindow() {
         wchar_t cpuV[32], gpuV[64];
         swprintf_s(cpuV, L"%.1f°C", g_tel.cpuTempMilliC / 1000.0);
         swprintf_s(gpuV, L"GPU %.1f°C · DDR %.1f°C", g_tel.gpuTempMilliC / 1000.0, g_tel.ddrTempMilliC / 1000.0);
-        g_mainRT->DrawTextW(cpuV, (UINT32)wcslen(cpuV), g_fmtTileVal, D2D1::RectF(t1.left + 16, t1.top + 28, t1.right - 12, t1.top + 58), brText);
-        g_mainRT->DrawTextW(gpuV, (UINT32)wcslen(gpuV), g_fmtCaption, D2D1::RectF(t1.left + 16, t1.top + 62, t1.right - 12, t1.top + 80), brMuted);
+        g_mainRT->DrawTextW(cpuV, SafeWcsLen(cpuV), g_fmtTileVal, D2D1::RectF(t1.left + 16, t1.top + 28, t1.right - 12, t1.top + 58), brText);
+        g_mainRT->DrawTextW(gpuV, SafeWcsLen(gpuV), g_fmtCaption, D2D1::RectF(t1.left + 16, t1.top + 62, t1.right - 12, t1.top + 80), brMuted);
 
         // Tile 2: Fast-Charge Handshake & Battery Health
         D2D1_RECT_F t2 = D2D1::RectF(cx + tw + gap, y, cx + tw * 2.0f + gap, y + th);
@@ -1583,8 +1592,8 @@ static void RenderMainWindow() {
             swprintf_s(capV, L"%d mAh", g_tel.fullMah);
             swprintf_s(capS, L"设计 %d mAh · %d 次循环", g_tel.designMah, g_tel.cycles);
         }
-        g_mainRT->DrawTextW(capV, (UINT32)wcslen(capV), g_fmtTileVal, D2D1::RectF(t2.left + 16, t2.top + 28, t2.right - 12, t2.top + 58), brText);
-        g_mainRT->DrawTextW(capS, (UINT32)wcslen(capS), g_fmtCaption, D2D1::RectF(t2.left + 16, t2.top + 62, t2.right - 12, t2.top + 80), brMuted);
+        g_mainRT->DrawTextW(capV, SafeWcsLen(capV), g_fmtTileVal, D2D1::RectF(t2.left + 16, t2.top + 28, t2.right - 12, t2.top + 58), brText);
+        g_mainRT->DrawTextW(capS, SafeWcsLen(capS), g_fmtCaption, D2D1::RectF(t2.left + 16, t2.top + 62, t2.right - 12, t2.top + 80), brMuted);
 
         // Tile 3: Pogo Keyboard + One-Click Restart
         D2D1_RECT_F t3 = D2D1::RectF(cx + (tw + gap) * 2.0f, y, cx + cw, y + th);
@@ -1599,12 +1608,12 @@ static void RenderMainWindow() {
         DrawGlyph(g_mainRT, L'\xE72C', btnPogo, brText, true);
 
         const wchar_t *pogoState = (g_tel.pogoRawStatus == 0x23 || g_tel.pogoIsrCount > 0) ? L"已连接" : L"待机";
-        g_mainRT->DrawTextW(pogoState, (UINT32)wcslen(pogoState), g_fmtTileVal,
+        g_mainRT->DrawTextW(pogoState, SafeWcsLen(pogoState), g_fmtTileVal,
                             D2D1::RectF(t3.left + 16, t3.top + 28, t3.right - 12, t3.top + 58),
                             (g_tel.pogoRawStatus == 0x23 || g_tel.pogoIsrCount > 0) ? brSuccess : brSub);
         wchar_t pogoS[64];
         swprintf_s(pogoS, L"固件 v%d · 点击右上角重启", g_tel.pogoKbdVer);
-        g_mainRT->DrawTextW(pogoS, (UINT32)wcslen(pogoS), g_fmtCaption, D2D1::RectF(t3.left + 16, t3.top + 62, t3.right - 12, t3.top + 80), brMuted);
+        g_mainRT->DrawTextW(pogoS, SafeWcsLen(pogoS), g_fmtCaption, D2D1::RectF(t3.left + 16, t3.top + 62, t3.right - 12, t3.top + 80), brMuted);
         y += th + 12.0f;
 
         // 3. Fast-Charge & Battery Protection Policy Card (Live IOCTL to uke_battery)
@@ -1629,7 +1638,7 @@ static void RenderMainWindow() {
             if (sel) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brAccent);
             else if (IsHovered(HIT_CHG_SPEED, i)) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(spdNames[i], (UINT32)wcslen(spdNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(spdNames[i], SafeWcsLen(spdNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -1655,7 +1664,7 @@ static void RenderMainWindow() {
             if (sel) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brAccent);
             else if (IsHovered(HIT_CHG_LIMIT, limVals[i])) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(limNames[i], (UINT32)wcslen(limNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(limNames[i], SafeWcsLen(limNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -1697,7 +1706,7 @@ static void RenderMainWindow() {
         } else {
             swprintf_s(pSub1, L"请确认 Focus Pen / Pro 已蓝牙配对并唤醒（UkePenProRadio 常驻同步）");
         }
-        g_mainRT->DrawTextW(pSub1, (UINT32)wcslen(pSub1), g_fmtCaption,
+        g_mainRT->DrawTextW(pSub1, SafeWcsLen(pSub1), g_fmtCaption,
                             D2D1::RectF(pHero.left + 60, pHero.top + 42, pHero.right - 140, pHero.top + 60), brSub);
 
         std::wstring pSub2 = g_tel.penLastGesture.empty()
@@ -1731,7 +1740,7 @@ static void RenderMainWindow() {
             if (sel) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brAccent);
             else if (IsHovered(HIT_PEN_SQUEEZE, i)) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(sqzNames[i], (UINT32)wcslen(sqzNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(sqzNames[i], SafeWcsLen(sqzNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -1751,7 +1760,7 @@ static void RenderMainWindow() {
             if (sel) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brAccent);
             else if (IsHovered(HIT_PEN_HAPTIC, i)) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(hapNames[i], (UINT32)wcslen(hapNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(hapNames[i], SafeWcsLen(hapNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -1771,7 +1780,7 @@ static void RenderMainWindow() {
             if (sel) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brAccent);
             else if (IsHovered(HIT_PEN_TEXTURE, i)) g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(texNames[i], (UINT32)wcslen(texNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(texNames[i], SafeWcsLen(texNames[i]), g_fmtCaption, br, sel ? brAccTxt : brText);
             g_fmtCaption->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -1819,7 +1828,7 @@ static void RenderMainWindow() {
             int row = i / 2;
             float rx = mapCard.left + 18.0f + col * (colW + 12.0f);
             float ry = mapCard.top + 50.0f + row * 36.0f;
-            g_mainRT->DrawTextW(slots[i].label, (UINT32)wcslen(slots[i].label), g_fmtCaption,
+            g_mainRT->DrawTextW(slots[i].label, SafeWcsLen(slots[i].label), g_fmtCaption,
                                 D2D1::RectF(rx, ry + 4, rx + colW - 122, ry + 26),
                                 g_cfg.pen.mappingEnabled ? brText : brMuted);
             D2D1_RECT_F bAct = D2D1::RectF(rx + colW - 118, ry + 2, rx + colW, ry + 28);
@@ -1933,7 +1942,7 @@ static void RenderMainWindow() {
         DrawGlyph(g_mainRT, L'\xE706', D2D1::RectF(dCard.left + 16, dCard.top + 8, dCard.left + 42, dCard.top + 44), brAmber, false);
         wchar_t eyeLbl[64];
         swprintf_s(eyeLbl, L"护眼模式 · %dK 暖色温", g_cfg.eyeCareKelvin);
-        g_mainRT->DrawTextW(eyeLbl, (UINT32)wcslen(eyeLbl), g_fmtBodySemi,
+        g_mainRT->DrawTextW(eyeLbl, SafeWcsLen(eyeLbl), g_fmtBodySemi,
                             D2D1::RectF(dCard.left + 50, dCard.top + 14, dCard.right - 80, dCard.top + 36), brText);
         D2D1_RECT_F swEye = D2D1::RectF(dCard.right - 60, dCard.top + 16, dCard.right - 20, dCard.top + 36);
         AddHit(swEye, HIT_TOGGLE_EYE);
@@ -1971,7 +1980,7 @@ static void RenderMainWindow() {
                 g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             }
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(rotNames[i], (UINT32)wcslen(rotNames[i]), g_fmtBody, br, brText);
+            g_mainRT->DrawTextW(rotNames[i], SafeWcsLen(rotNames[i]), g_fmtBody, br, brText);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
@@ -2014,7 +2023,7 @@ static void RenderMainWindow() {
                 g_mainRT->FillRoundedRectangle(D2D1::RoundedRect(br, 4.0f, 4.0f), brCtrlHov);
             }
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            g_mainRT->DrawTextW(pmNames[i], (UINT32)wcslen(pmNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
+            g_mainRT->DrawTextW(pmNames[i], SafeWcsLen(pmNames[i]), g_fmtBody, br, sel ? brAccTxt : brText);
             g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
         }
 
