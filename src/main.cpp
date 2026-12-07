@@ -42,6 +42,19 @@
 #define IOCTL_UKE_IR_TX_NEC          CTL_CODE(FILE_DEVICE_UNKNOWN, 0x821, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_UKE_BATTERY_SET_POLICY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_UKE_BATTERY_GET_POLICY CTL_CODE(FILE_DEVICE_UNKNOWN, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_UKE_KBD_CLAIM_HOTKEY   CTL_CODE(0x8011U, 0x801U, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_UKE_KBD_TRIGGER_BACKLIGHT CTL_CODE(0x8011U, 0x802U, METHOD_BUFFERED, FILE_ANY_ACCESS)
+
+static constexpr uint32_t UKE_KBD_BL_BTN_INC   = 0x01u;
+static constexpr uint32_t UKE_KBD_BL_BTN_DEC   = 0x02u;
+
+/* Backward-compatible modifier bits packed into upper 16 bits of KeyRemapRule::srcVk. */
+static constexpr uint32_t RULE_VK_MASK   = 0x0000FFFFu;
+static constexpr uint32_t RULE_MOD_CTRL  = 0x00010000u;
+static constexpr uint32_t RULE_MOD_ALT   = 0x00020000u;
+static constexpr uint32_t RULE_MOD_SHIFT = 0x00040000u;
+static constexpr uint32_t RULE_MOD_WIN   = 0x00080000u;
+static constexpr uint32_t RULE_MOD_MASK  = 0x000F0000u;
 
 struct UkeBatteryPolicyReq {
     uint32_t Version;
@@ -140,6 +153,9 @@ enum RemapActionType : int {
     REMAP_PLAYPAUSE  = 5,
     REMAP_NEXTTRACK  = 6,
     REMAP_PREVTRACK  = 7,
+    REMAP_KBD_BL_UP  = 8,
+    REMAP_KBD_BL_DOWN = 9,
+    REMAP_ACTION_COUNT = 10,
 };
 
 struct KeyRemapRule {
@@ -301,8 +317,9 @@ static FluentPalette BuildPalette() {
 // Global State
 // ============================================================================
 
-static constexpr UINT WM_TRAYICON       = WM_APP + 1;
-static constexpr UINT WM_REMAP_CAPTURED = WM_APP + 2;
+static constexpr UINT WM_TRAYICON          = WM_APP + 1;
+static constexpr UINT WM_REMAP_CAPTURED    = WM_APP + 2;
+static constexpr UINT WM_KBD_BACKLIGHT_STEP = WM_APP + 3;
 static constexpr UINT TIMER_TELEMETRY   = 1;
 static constexpr UINT TIMER_OSD_ANIM    = 2;
 static constexpr UINT TIMER_DEMO_MORPH  = 3;
@@ -340,6 +357,7 @@ enum HitId : int {
     HIT_ACT_CYCLE    = 26,
     HIT_PRESET_CAPS  = 27,
     HIT_PRESET_SHOT  = 28,
+    HIT_RULE_REBIND  = 29,
     HIT_TOGGLE_EYE   = 30,
     HIT_SLIDER_EYE   = 31,
     HIT_ROTATE       = 32,
@@ -418,9 +436,11 @@ static bool                   g_draggingEye = false;
 static std::vector<HitRegion> g_hits;
 
 static int                    g_captureMode = 0;
+static int                    g_rebindRuleIdx = -1;
 static uint32_t               g_editSrcVk   = VK_CAPITAL;
 static int                    g_editActType = REMAP_KEY;
 static uint32_t               g_editDstVk   = VK_ESCAPE;
+static HANDLE                 g_kbdCtlHandle = INVALID_HANDLE_VALUE;
 static std::wstring           g_statusNote;
 
 static bool                   g_prevInit       = false;
@@ -525,6 +545,10 @@ static std::wstring VkToName(uint32_t vk) {
         case VK_PRIOR:            return L"PgUp";
         case VK_NEXT:             return L"PgDn";
         case VK_SPACE:            return L"Space";
+        case VK_UP:               return L"↑";
+        case VK_DOWN:             return L"↓";
+        case VK_LEFT:             return L"←";
+        case VK_RIGHT:            return L"→";
         case VK_SNAPSHOT:         return L"PrtSc";
         case VK_OEM_3:            return L"` ~";
         case VK_VOLUME_MUTE:      return L"Mute";
@@ -553,18 +577,100 @@ static std::wstring VkToName(uint32_t vk) {
     return hex;
 }
 
+static inline uint32_t RuleVk(uint32_t code) { return code & RULE_VK_MASK; }
+static inline uint32_t RuleMods(uint32_t code) { return code & RULE_MOD_MASK; }
+
+static bool IsModifierVk(uint32_t vk) {
+    return vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL ||
+           vk == VK_MENU    || vk == VK_LMENU    || vk == VK_RMENU    ||
+           vk == VK_SHIFT   || vk == VK_LSHIFT   || vk == VK_RSHIFT   ||
+           vk == VK_LWIN    || vk == VK_RWIN;
+}
+
+static uint32_t QueryCurrentMods() {
+    uint32_t mods = 0;
+    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mods |= RULE_MOD_CTRL;
+    if ((GetAsyncKeyState(VK_MENU)    & 0x8000) != 0) mods |= RULE_MOD_ALT;
+    if ((GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0) mods |= RULE_MOD_SHIFT;
+    if (((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0) mods |= RULE_MOD_WIN;
+    return mods;
+}
+
+static std::wstring KeyComboToName(uint32_t code) {
+    uint32_t mods = RuleMods(code);
+    uint32_t vk   = RuleVk(code);
+    std::wstring s;
+    if (mods & RULE_MOD_WIN)   s += L"Win + ";
+    if (mods & RULE_MOD_CTRL)  s += L"Ctrl + ";
+    if (mods & RULE_MOD_ALT)   s += L"Alt + ";
+    if (mods & RULE_MOD_SHIFT) s += L"Shift + ";
+    s += VkToName(vk);
+    return s;
+}
+
 static std::wstring ActionToName(int actType, uint32_t dstVk) {
     switch (actType) {
-        case REMAP_KEY:        return VkToName(dstVk);
-        case REMAP_SCREENSHOT: return L"区域截屏";
-        case REMAP_TASKVIEW:   return L"任务视图";
-        case REMAP_DESKTOP:    return L"显示桌面";
-        case REMAP_MUTE:       return L"系统静音";
-        case REMAP_PLAYPAUSE:  return L"播放/暂停";
-        case REMAP_NEXTTRACK:  return L"下一曲";
-        case REMAP_PREVTRACK:  return L"上一曲";
-        default:               return VkToName(dstVk);
+        case REMAP_KEY:         return VkToName(dstVk);
+        case REMAP_SCREENSHOT:  return L"区域截屏";
+        case REMAP_TASKVIEW:    return L"任务视图";
+        case REMAP_DESKTOP:     return L"显示桌面";
+        case REMAP_MUTE:        return L"系统静音";
+        case REMAP_PLAYPAUSE:   return L"播放/暂停";
+        case REMAP_NEXTTRACK:   return L"下一曲";
+        case REMAP_PREVTRACK:   return L"上一曲";
+        case REMAP_KBD_BL_UP:   return L"键盘背光调亮";
+        case REMAP_KBD_BL_DOWN: return L"键盘背光调暗";
+        default:                return VkToName(dstVk);
     }
+}
+
+static void SyncKbdHotkeyOwnership(bool wantClaim) {
+    if (wantClaim) {
+        if (g_kbdCtlHandle == INVALID_HANDLE_VALUE) {
+            HANDLE h = CreateFileW(L"\\\\.\\UkeKbd", GENERIC_READ | GENERIC_WRITE,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                DWORD claim = 1, br = 0;
+                if (DeviceIoControl(h, IOCTL_UKE_KBD_CLAIM_HOTKEY, &claim, sizeof(claim),
+                                    nullptr, 0, &br, nullptr)) {
+                    g_kbdCtlHandle = h;
+                } else {
+                    CloseHandle(h);
+                }
+            }
+        }
+    } else if (g_kbdCtlHandle != INVALID_HANDLE_VALUE) {
+        DWORD claim = 0, br = 0;
+        DeviceIoControl(g_kbdCtlHandle, IOCTL_UKE_KBD_CLAIM_HOTKEY, &claim, sizeof(claim),
+                        nullptr, 0, &br, nullptr);
+        CloseHandle(g_kbdCtlHandle);
+        g_kbdCtlHandle = INVALID_HANDLE_VALUE;
+    }
+}
+
+static bool TriggerKbdBacklight(uint32_t btnMask) {
+    if (g_kbdCtlHandle == INVALID_HANDLE_VALUE && g_cfg.remapEnabled) {
+        SyncKbdHotkeyOwnership(true);
+    }
+    HANDLE h = g_kbdCtlHandle;
+    bool tempHandle = false;
+    if (h == INVALID_HANDLE_VALUE) {
+        h = CreateFileW(L"\\\\.\\UkeKbd", GENERIC_READ | GENERIC_WRITE,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        tempHandle = true;
+    }
+    DWORD mask = btnMask, br = 0;
+    BOOL ok = DeviceIoControl(h, IOCTL_UKE_KBD_TRIGGER_BACKLIGHT, &mask, sizeof(mask),
+                              nullptr, 0, &br, nullptr);
+    if (!ok && !tempHandle) {
+        CloseHandle(g_kbdCtlHandle);
+        g_kbdCtlHandle = INVALID_HANDLE_VALUE;
+    }
+    if (tempHandle) CloseHandle(h);
+    return ok != FALSE;
 }
 
 static float EaseOutCubic(float t) {
@@ -616,6 +722,7 @@ static void SaveConfig() {
     d = g_cfg.autoStart ? 1 : 0;      RegSetValueExW(hKey, L"AutoStart", 0, REG_DWORD, (BYTE *)&d, 4);
     d = (DWORD)g_cfg.powerMode;       RegSetValueExW(hKey, L"PowerMode", 0, REG_DWORD, (BYTE *)&d, 4);
     d = (DWORD)g_cfg.rules.size();    RegSetValueExW(hKey, L"RuleCount", 0, REG_DWORD, (BYTE *)&d, 4);
+    d = 1;                            RegSetValueExW(hKey, L"KbdBlDefaultsSeeded", 0, REG_DWORD, (BYTE *)&d, 4);
     for (size_t i = 0; i < g_cfg.rules.size(); ++i) {
         wchar_t name[32];
         swprintf_s(name, L"Rule%zu", i);
@@ -726,6 +833,8 @@ static void SyncBatteryPolicyFromDriver() {
 static void LoadConfig() {
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\UkePadHub", 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        g_cfg.rules.push_back({ RULE_MOD_WIN | RULE_MOD_CTRL | VK_UP,   REMAP_KBD_BL_UP,   0, true });
+        g_cfg.rules.push_back({ RULE_MOD_WIN | RULE_MOD_CTRL | VK_DOWN, REMAP_KBD_BL_DOWN, 0, true });
         g_cfg.rules.push_back({ VK_CAPITAL, REMAP_KEY, VK_ESCAPE, false });
         g_cfg.rules.push_back({ VK_APPS, REMAP_SCREENSHOT, 0, true });
         return;
@@ -742,6 +851,7 @@ static void LoadConfig() {
     g_cfg.keepAwake      = rd(L"KeepAwake", 0) != 0;
     g_cfg.autoStart      = rd(L"AutoStart", 1) != 0;
     g_cfg.powerMode      = std::clamp((int)rd(L"PowerMode", 1), 0, 2);
+    DWORD blSeeded       = rd(L"KbdBlDefaultsSeeded", 0);
     DWORD cnt = std::min<DWORD>(rd(L"RuleCount", 0), 32);
     g_cfg.rules.clear();
     for (DWORD i = 0; i < cnt; ++i) {
@@ -754,6 +864,22 @@ static void LoadConfig() {
         }
     }
     RegCloseKey(hKey);
+    if (blSeeded == 0) {
+        bool hasUp = false, hasDn = false;
+        for (const auto &r : g_cfg.rules) {
+            if (r.actType == REMAP_KBD_BL_UP)   hasUp = true;
+            if (r.actType == REMAP_KBD_BL_DOWN) hasDn = true;
+        }
+        if (!hasDn) {
+            g_cfg.rules.insert(g_cfg.rules.begin(),
+                               { RULE_MOD_WIN | RULE_MOD_CTRL | VK_DOWN, REMAP_KBD_BL_DOWN, 0, true });
+        }
+        if (!hasUp) {
+            g_cfg.rules.insert(g_cfg.rules.begin(),
+                               { RULE_MOD_WIN | RULE_MOD_CTRL | VK_UP, REMAP_KBD_BL_UP, 0, true });
+        }
+        SaveConfig();
+    }
 }
 
 // ============================================================================
@@ -1287,25 +1413,68 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
             bool isUp   = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
 
             if (g_captureMode != 0 && isDown) {
-                PostMessageW(g_hwndMain, WM_REMAP_CAPTURED, (WPARAM)g_captureMode, (LPARAM)kb->vkCode);
+                if (g_captureMode == 1 || g_captureMode == 3) {
+                    if (IsModifierVk(kb->vkCode)) {
+                        return CallNextHookEx(g_kbdHook, nCode, wParam, lParam);
+                    }
+                    uint32_t mods = QueryCurrentMods();
+                    if (kb->vkCode == VK_ESCAPE && mods == 0) {
+                        g_captureMode = 0;
+                        g_rebindRuleIdx = -1;
+                        PostMessageW(g_hwndMain, WM_REMAP_CAPTURED, 0, 0);
+                        return 1;
+                    }
+                    uint32_t captured = mods | (kb->vkCode & RULE_VK_MASK);
+                    int mode = g_captureMode;
+                    g_captureMode = 0;
+                    PostMessageW(g_hwndMain, WM_REMAP_CAPTURED, (WPARAM)mode, (LPARAM)captured);
+                    return 1;
+                }
+                int mode = g_captureMode;
                 g_captureMode = 0;
+                PostMessageW(g_hwndMain, WM_REMAP_CAPTURED, (WPARAM)mode, (LPARAM)(kb->vkCode & RULE_VK_MASK));
                 return 1;
             }
             if (g_cfg.remapEnabled && (isDown || isUp)) {
-                for (const auto &r : g_cfg.rules) {
-                    if (!r.enabled || r.srcVk != kb->vkCode) continue;
-                    if (r.actType == REMAP_KEY) {
-                        SendSingleVk((WORD)r.dstVk, isUp);
+                uint32_t curMods = QueryCurrentMods();
+                const KeyRemapRule *matched = nullptr;
+                /* Pass 1: exact modifier-combo match; Pass 2: plain single-key match. */
+                for (int pass = 0; pass < 2 && matched == nullptr; ++pass) {
+                    for (const auto &r : g_cfg.rules) {
+                        if (!r.enabled || RuleVk(r.srcVk) != kb->vkCode) continue;
+                        uint32_t reqMods = RuleMods(r.srcVk);
+                        if (pass == 0) {
+                            if (reqMods != 0 && curMods == reqMods) {
+                                matched = &r;
+                                break;
+                            }
+                        } else {
+                            if (reqMods == 0) {
+                                matched = &r;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (matched != nullptr) {
+                    if (matched->actType == REMAP_KEY) {
+                        SendSingleVk((WORD)RuleVk(matched->dstVk), isUp);
                         return 1;
                     } else if (isDown) {
-                        switch (r.actType) {
-                            case REMAP_SCREENSHOT: SendChord({ VK_LWIN, VK_LSHIFT, 'S' }); break;
-                            case REMAP_TASKVIEW:   SendChord({ VK_LWIN, VK_TAB });         break;
-                            case REMAP_DESKTOP:    SendChord({ VK_LWIN, 'D' });            break;
-                            case REMAP_MUTE:       SendChord({ VK_VOLUME_MUTE });          break;
-                            case REMAP_PLAYPAUSE:  SendChord({ VK_MEDIA_PLAY_PAUSE });     break;
-                            case REMAP_NEXTTRACK:  SendChord({ VK_MEDIA_NEXT_TRACK });     break;
-                            case REMAP_PREVTRACK:  SendChord({ VK_MEDIA_PREV_TRACK });     break;
+                        switch (matched->actType) {
+                            case REMAP_SCREENSHOT:  SendChord({ VK_LWIN, VK_LSHIFT, 'S' }); break;
+                            case REMAP_TASKVIEW:    SendChord({ VK_LWIN, VK_TAB });         break;
+                            case REMAP_DESKTOP:     SendChord({ VK_LWIN, 'D' });            break;
+                            case REMAP_MUTE:        SendChord({ VK_VOLUME_MUTE });          break;
+                            case REMAP_PLAYPAUSE:   SendChord({ VK_MEDIA_PLAY_PAUSE });     break;
+                            case REMAP_NEXTTRACK:   SendChord({ VK_MEDIA_NEXT_TRACK });     break;
+                            case REMAP_PREVTRACK:   SendChord({ VK_MEDIA_PREV_TRACK });     break;
+                            case REMAP_KBD_BL_UP:
+                                PostMessageW(g_hwndMain, WM_KBD_BACKLIGHT_STEP, (WPARAM)UKE_KBD_BL_BTN_INC, 0);
+                                break;
+                            case REMAP_KBD_BL_DOWN:
+                                PostMessageW(g_hwndMain, WM_KBD_BACKLIGHT_STEP, (WPARAM)UKE_KBD_BL_BTN_DEC, 0);
+                                break;
                         }
                     }
                     return 1;
@@ -1899,11 +2068,12 @@ static void RenderMainWindow() {
 
         // Rule Composer Card
         D2D1_RECT_F edCard = drawCard(y, 114.0f);
-        g_mainRT->DrawTextW(L"新建映射（点击按键框后直接按下物理键录制）", 21, g_fmtCaption,
+        const wchar_t *edHint = L"新建或修改映射（支持单键或 Win/Ctrl/Alt/Shift 组合键；点击下方规则按键可直接改键）";
+        g_mainRT->DrawTextW(edHint, SafeWcsLen(edHint), g_fmtCaption,
                             D2D1::RectF(edCard.left + 18, edCard.top + 12, edCard.right - 18, edCard.top + 30), brSub);
 
-        std::wstring srcTxt = (g_captureMode == 1) ? L"请按下原键..." : VkToName(g_editSrcVk);
-        D2D1_RECT_F bSrc = D2D1::RectF(edCard.left + 18, edCard.top + 36, edCard.left + 132, edCard.top + 68);
+        std::wstring srcTxt = (g_captureMode == 1) ? L"请按下键/组合键..." : KeyComboToName(g_editSrcVk);
+        D2D1_RECT_F bSrc = D2D1::RectF(edCard.left + 18, edCard.top + 36, edCard.left + 162, edCard.top + 68);
         AddHit(bSrc, HIT_CAP_SRC);
         DrawFluentButton(g_mainRT, bSrc, srcTxt.c_str(), g_captureMode == 1, IsHovered(HIT_CAP_SRC),
                          brAccent, brAccHov, brAccTxt, brCtrl, brCtrlHov, brBorder, brText);
@@ -1950,8 +2120,13 @@ static void RenderMainWindow() {
                 if (i > 0) drawDivider(listCard.left + 16, listCard.right - 16, ry);
 
                 float xEnd = 0.0f;
-                DrawKeycap(g_mainRT, listCard.left + 18.0f, ry + 11.0f, 28.0f, VkToName(r.srcVk),
-                           brKeycap, brBorder, r.enabled ? brText : brMuted, xEnd);
+                bool rebindingThis = (g_captureMode == 3 && g_rebindRuleIdx == i);
+                std::wstring srcLabel = rebindingThis ? L"请按下新组合键..." : KeyComboToName(r.srcVk);
+                DrawKeycap(g_mainRT, listCard.left + 18.0f, ry + 11.0f, 28.0f, srcLabel,
+                           rebindingThis ? brAccent : (IsHovered(HIT_RULE_REBIND, i) ? brCtrlHov : brKeycap),
+                           brBorder,
+                           rebindingThis ? brAccTxt : (r.enabled ? brText : brMuted), xEnd);
+                AddHit(D2D1::RectF(listCard.left + 18.0f, ry + 11.0f, xEnd, ry + 39.0f), HIT_RULE_REBIND, i);
                 g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 g_mainRT->DrawTextW(L"→", 1, g_fmtBody, D2D1::RectF(xEnd + 4, ry, xEnd + 30, ry + 50), brMuted);
                 g_fmtBody->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -2252,12 +2427,31 @@ static void HandleClick(int id, int param, float dipX, bool rightClick = false) 
 
         case HIT_TOGGLE_REMAP:
             g_cfg.remapEnabled = !g_cfg.remapEnabled;
+            SyncKbdHotkeyOwnership(g_cfg.remapEnabled);
             SaveConfig();
             ShowOsd(OSD_ACTION, g_cfg.remapEnabled ? L"已开启键盘映射" : L"已暂停键盘映射", false, false, 1600);
             break;
-        case HIT_CAP_SRC:   g_captureMode = (g_captureMode == 1) ? 0 : 1; break;
-        case HIT_CAP_DST:   g_captureMode = (g_captureMode == 2) ? 0 : 2; break;
-        case HIT_ACT_CYCLE: g_editActType = (g_editActType + 1) % 8;      break;
+        case HIT_CAP_SRC:
+            g_rebindRuleIdx = -1;
+            g_captureMode = (g_captureMode == 1) ? 0 : 1;
+            break;
+        case HIT_CAP_DST:
+            g_rebindRuleIdx = -1;
+            g_captureMode = (g_captureMode == 2) ? 0 : 2;
+            break;
+        case HIT_RULE_REBIND:
+            if (param >= 0 && param < (int)g_cfg.rules.size()) {
+                if (g_captureMode == 3 && g_rebindRuleIdx == param) {
+                    g_captureMode = 0;
+                    g_rebindRuleIdx = -1;
+                } else {
+                    g_captureMode = 3;
+                    g_rebindRuleIdx = param;
+                    g_statusNote = L"请按下新的按键或组合键（Esc 取消）";
+                }
+            }
+            break;
+        case HIT_ACT_CYCLE: g_editActType = (g_editActType + 1) % REMAP_ACTION_COUNT; break;
         case HIT_ADD_RULE:
             if (g_editSrcVk != 0 && (g_editActType != REMAP_KEY || g_editDstVk != 0)) {
                 g_cfg.rules.push_back({ g_editSrcVk, g_editActType, g_editDstVk, true });
@@ -2466,13 +2660,35 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
 
         case WM_REMAP_CAPTURED:
-            if (wParam == 1) g_editSrcVk = (uint32_t)lParam;
-            if (wParam == 2) g_editDstVk = (uint32_t)lParam;
+            if (wParam == 1) {
+                g_editSrcVk = (uint32_t)lParam;
+            } else if (wParam == 2) {
+                g_editDstVk = (uint32_t)lParam;
+            } else if (wParam == 3 && g_rebindRuleIdx >= 0 && g_rebindRuleIdx < (int)g_cfg.rules.size()) {
+                g_cfg.rules[g_rebindRuleIdx].srcVk = (uint32_t)lParam;
+                SaveConfig();
+                g_statusNote = L"已更新快捷键：" + KeyComboToName((uint32_t)lParam);
+                g_rebindRuleIdx = -1;
+            } else {
+                g_rebindRuleIdx = -1;
+            }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
 
+        case WM_KBD_BACKLIGHT_STEP: {
+            uint32_t btnMask = (uint32_t)wParam;
+            if (TriggerKbdBacklight(btnMask)) {
+                ShowOsd(OSD_ACTION, (btnMask == UKE_KBD_BL_BTN_INC) ? L"键盘背光调亮" : L"键盘背光调暗",
+                        false, false, 1100);
+            }
+            return 0;
+        }
+
         case WM_TIMER:
             if (wParam == TIMER_TELEMETRY) {
+                if (g_cfg.remapEnabled && g_kbdCtlHandle == INVALID_HANDLE_VALUE) {
+                    SyncKbdHotkeyOwnership(true);
+                }
                 PollTelemetry();
                 CheckChargingOsdTransitions();
                 if (IsWindowVisible(hwnd)) InvalidateRect(hwnd, nullptr, FALSE);
@@ -2514,6 +2730,7 @@ static LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             return 0;
 
         case WM_DESTROY:
+            SyncKbdHotkeyOwnership(false);
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             ApplyEyeCare(false, 6500);
             ApplyKeepAwake(false);
@@ -2589,6 +2806,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR lpCmdLine, int nCmdSho
     g_pal   = BuildPalette();
     LoadConfig();
     LoadPenConfig();
+    SyncKbdHotkeyOwnership(g_cfg.remapEnabled);
     SyncBatteryPolicyFromDriver();
     PollTelemetry();
     if (g_cfg.eyeCareEnabled) ApplyEyeCare(true, g_cfg.eyeCareKelvin);
