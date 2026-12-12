@@ -1,0 +1,4 @@
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.py text eol=lf
+*.sha256 text eol=lf
